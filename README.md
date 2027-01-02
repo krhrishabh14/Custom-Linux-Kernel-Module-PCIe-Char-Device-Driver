@@ -1,19 +1,49 @@
-# Linux Character Device Driver
+# Linux Character Device Driver with PCIe Support
 
-A small Linux kernel module in C that creates a character device backed by a 4 KB kernel buffer.
+A Linux kernel module in C with two parts: a character device backed by a 4 KB kernel buffer, and a PCI driver that moves data by DMA and handles interrupts.
 
-> **Status: the character device is written.** Despite the repository name, it does not talk to PCIe hardware yet. DMA, interrupts and `ioctl` are not implemented.
+The PCI part drives QEMU's [`edu` device](https://www.qemu.org/docs/master/specs/edu.html), a virtual PCI card made for learning. It has not been used with physical hardware.
 
 ## What it does
 
-- Registers a device number and creates `/dev/pcie_char_dev`
-- Supports `open`, `read`, `write` and `release`
-- Copies data safely with `copy_to_user` and `copy_from_user`
-- Cleans up in reverse order if any setup step fails
+| Device | Backed by | Needs hardware |
+| --- | --- | --- |
+| `/dev/pcie_char_dev` | 4 KB kernel buffer | No |
+| `/dev/pcie_char_edu0` | 4 KB of memory on the PCI device | QEMU `edu` device |
 
-## Build and try it
+- Both support `open`, `read`, `write`, `lseek` and `ioctl`, and continue from the current file position
+- A mutex protects each device, so a reader never sees two writers' data mixed
+- The PCI driver maps the device's registers, transfers data by DMA and waits for an MSI interrupt
+- Removing the device while a file is open is safe: later calls fail with `ENODEV`
 
-You need Linux 6.4 or newer with matching kernel headers. Use a virtual machine, because a faulty kernel module can crash the system.
+## ioctl commands
+
+Defined in `pcie_char_ioctl.h`.
+
+| Command | Device | Effect |
+| --- | --- | --- |
+| `PCIE_CHAR_IOC_RESET` | both | Fill the buffer with zeros |
+| `PCIE_CHAR_IOC_INFO` | PCI | Read the device ID and the interrupt and DMA counts |
+| `PCIE_CHAR_IOC_FACTORIAL` | PCI | Have the device compute n! for n up to 12 |
+| `PCIE_CHAR_IOC_TEST_IRQ` | PCI | Raise an interrupt and wait for it |
+
+## Test it safely
+
+`make test` builds the module, boots a small QEMU machine with an `edu` device and runs the tests there. Nothing is loaded into your own kernel.
+
+You need Linux 6.4 or newer with matching kernel headers, plus `qemu-system-x86`, `busybox-static` and `cpio`.
+
+```bash
+make test
+```
+
+If the kernel image in `/boot` is only readable by root, copy it and pass the copy: `KERNEL=./vmlinuz make test`.
+
+The tests cover reads, writes, file positions, bad pointers, four concurrent writers, DMA, interrupts, unbinding with an open file, and loading the module twice. They last passed on Ubuntu's 7.0 kernel in QEMU 10.2.
+
+## Load it yourself
+
+Use a virtual machine, because a faulty kernel module can crash the system. Start QEMU with `-device edu` to get the PCI device.
 
 ```bash
 make
@@ -23,18 +53,16 @@ sudo head -c 5 /dev/pcie_char_dev
 sudo rmmod pcie_char_drv
 ```
 
-Run `sudo dmesg | tail` to see the driver's log messages.
+## Files
+
+- `pcie_char_main.c`: module setup and the buffer device
+- `pcie_char_pci.c`: the PCI driver
+- `tests/test_driver.c`, `scripts/run_qemu_test.sh`: the tests
 
 ## Known limits
 
-- There is no locking, so simultaneous writers can overwrite each other
-- Each write starts at the beginning of the buffer
-
-## Next steps
-
-- [ ] Add a mutex around the buffer
-- [ ] Add an `ioctl` to reset the buffer
-- [ ] Register a PCI driver and test it with a QEMU virtual device
+- Each PCI transfer waits for the previous one, and moves at most 4 KB
+- No `mmap`, `poll` or power management
 
 ## Author
 
